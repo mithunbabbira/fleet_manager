@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Register the just-built firmware with Trafyn's publish-device-firmware
+# Register the just-built firmware with NinjaCart's publish-device-firmware
 # workflow, so the device's own OTA check (components/ota/ota_cloud.c,
 # which POSTs get-latest-device-firmware with manufacturer/deviceType) can
 # find it.
@@ -16,13 +16,16 @@
 # Expects dist/VERSION and dist/<version>/fleet-telematics-node-<version>.bin
 # to already exist (written by build_firmware.sh in an earlier step).
 #
-# Usage: publish_firmware.sh <environment>   (environment: dev | staging | prod)
+# Usage: publish_firmware.sh <environment>
+# Note: request body always publishes as environment=prod (NinjaCart production).
+# The CLI arg is kept for pipeline step naming / logs only.
 set -euo pipefail
 
 ENVIRONMENT="${1:?usage: publish_firmware.sh <environment>}"
 : "${TRAFYN_AUTH_USER:?TRAFYN_AUTH_USER not set}"
 : "${TRAFYN_AUTH_PASS:?TRAFYN_AUTH_PASS not set}"
 : "${TRAFYN_SYSTEM_USER_ID:?TRAFYN_SYSTEM_USER_ID not set}"
+PUBLISH_ENVIRONMENT="prod"
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
@@ -50,7 +53,7 @@ cat > "$REQUEST_JSON" <<JSON
   "workflowName": "publish-device-firmware",
   "dataMap": {
     "input": {
-      "environment": "${ENVIRONMENT}",
+      "environment": "${PUBLISH_ENVIRONMENT}",
       "manufacturer": "Espressif Systems",
       "deviceType": "fleet monitor",
       "latestVersion": "${FW_VERSION}",
@@ -63,10 +66,10 @@ cat > "$REQUEST_JSON" <<JSON
 }
 JSON
 
-echo "Publishing ${BIN_NAME} (${FW_VERSION}, sha256=${SHA256}, ${SIZE} bytes) to Trafyn as environment=${ENVIRONMENT}"
+echo "Publishing ${BIN_NAME} (${FW_VERSION}, sha256=${SHA256}, ${SIZE} bytes) to NinjaCart as environment=${PUBLISH_ENVIRONMENT} (pipeline step=${ENVIRONMENT})"
 
 HTTP_STATUS="$(curl -sS -o "$RESPONSE_BODY" -w '%{http_code}' --location \
-  'https://api.trafyn.info/workflow-engine/1/1/v1/execution/request/multipart?refreshCache=true' \
+  'https://api.ninjacart.in/workflow-engine/1/1/v1/execution/request/multipart?refreshCache=true' \
   -u "${TRAFYN_AUTH_USER}:${TRAFYN_AUTH_PASS}" \
   --header "x-nc-system-user-id: ${TRAFYN_SYSTEM_USER_ID}" \
   --form "request=<${REQUEST_JSON};type=application/json" \
@@ -76,7 +79,7 @@ cat "$RESPONSE_BODY"
 echo
 
 if [[ "$HTTP_STATUS" -lt 200 || "$HTTP_STATUS" -ge 300 ]]; then
-  echo "Trafyn publish failed (HTTP ${HTTP_STATUS})" >&2
+  echo "NinjaCart publish failed (HTTP ${HTTP_STATUS})" >&2
   exit 1
 fi
 
