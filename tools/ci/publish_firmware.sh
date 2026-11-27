@@ -13,8 +13,10 @@
 #   TRAFYN_AUTH_USER, TRAFYN_AUTH_PASS   - HTTP Basic Auth for the publish API
 #   TRAFYN_SYSTEM_USER_ID                - x-nc-system-user-id header value
 #
-# Expects dist/VERSION and dist/<version>/fleet-telematics-node-<version>.bin
-# to already exist (written by build_firmware.sh in an earlier step).
+# Expects (from build_firmware.sh):
+#   dist/VERSION       - product/base version published as latestVersion (e.g. 1.0.40)
+#   dist/ARTIFACT_TAG  - unique build tag for the bin path (e.g. 1.0.40-dev.42)
+#   dist/<ARTIFACT_TAG>/fleet-telematics-node-<ARTIFACT_TAG>.bin
 #
 # Usage: publish_firmware.sh <environment>
 # Note: request body always publishes as environment=prod (NinjaCart production).
@@ -30,8 +32,9 @@ PUBLISH_ENVIRONMENT="prod"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
-FW_VERSION="$(tr -d '[:space:]' < dist/VERSION)"
-BIN_PATH="dist/${FW_VERSION}/fleet-telematics-node-${FW_VERSION}.bin"
+APP_VERSION="$(tr -d '[:space:]' < dist/VERSION)"
+ARTIFACT_TAG="$(tr -d '[:space:]' < dist/ARTIFACT_TAG)"
+BIN_PATH="dist/${ARTIFACT_TAG}/fleet-telematics-node-${ARTIFACT_TAG}.bin"
 BIN_NAME="$(basename "$BIN_PATH")"
 if [[ ! -f "$BIN_PATH" ]]; then
   echo "missing $BIN_PATH — did the build step run first?" >&2
@@ -48,6 +51,9 @@ trap 'rm -f "$REQUEST_JSON" "$RESPONSE_BODY"' EXIT
 # Put size next to sha256 in input as well as fileMetaData. get-latest has
 # been observed returning a stale size while sha256 + S3 object were correct
 # (firmware trusts sha256 when they disagree).
+#
+# latestVersion is the base APP_VERSION so devices on 1.0.40 match cloud
+# 1.0.40. fileName keeps ARTIFACT_TAG so rebuilds remain unique in S3.
 cat > "$REQUEST_JSON" <<JSON
 {
   "workflowName": "publish-device-firmware",
@@ -56,7 +62,7 @@ cat > "$REQUEST_JSON" <<JSON
       "environment": "${PUBLISH_ENVIRONMENT}",
       "manufacturer": "Espressif Systems",
       "deviceType": "fleet monitor",
-      "latestVersion": "${FW_VERSION}",
+      "latestVersion": "${APP_VERSION}",
       "fileName": "${BIN_NAME}",
       "sha256": "${SHA256}",
       "size": ${SIZE}
@@ -66,7 +72,7 @@ cat > "$REQUEST_JSON" <<JSON
 }
 JSON
 
-echo "Publishing ${BIN_NAME} (${FW_VERSION}, sha256=${SHA256}, ${SIZE} bytes) to NinjaCart as environment=${PUBLISH_ENVIRONMENT} (pipeline step=${ENVIRONMENT})"
+echo "Publishing ${BIN_NAME} (latestVersion=${APP_VERSION}, artifact=${ARTIFACT_TAG}, sha256=${SHA256}, ${SIZE} bytes) to NinjaCart as environment=${PUBLISH_ENVIRONMENT} (pipeline step=${ENVIRONMENT})"
 
 HTTP_STATUS="$(curl -sS -o "$RESPONSE_BODY" -w '%{http_code}' --location \
   'https://api.ninjacart.in/workflow-engine/1/1/v1/execution/request/multipart?refreshCache=true' \
