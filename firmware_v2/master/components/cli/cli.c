@@ -40,6 +40,7 @@ static void print_help(void)
         "  uplink once\n"
         "  uplink test\n"
         "  uplink url\n"
+        "  lte reset\n"
         "  sd status\n");
 }
 
@@ -228,13 +229,21 @@ static void handle_line(char *line)
             return;
         }
         printf("uplink: en=%s url=%s node=%s http=%d ok=%lu fail=%lu skip_id=%lu skip_gps=%lu "
-               "skip_obd=%lu skip_gate=%lu q_enq=%lu q_drn=%lu q_depth=%lu err=\"%s\"\n",
+               "skip_obd=%lu skip_gate=%lu q_enq=%lu q_drn=%lu q_depth=%lu silent=%lus "
+               "soft_rst=%lu err=\"%s\"\n",
                up.enabled ? "yes" : "no", up.url, up.node_id[0] ? up.node_id : "(empty)",
                up.last_http_status, (unsigned long)up.send_ok, (unsigned long)up.send_fail,
                (unsigned long)up.skip_no_id, (unsigned long)up.skip_no_gps,
                (unsigned long)up.skip_no_obd, (unsigned long)up.skip_gate,
                (unsigned long)up.queue_enqueued, (unsigned long)up.queue_drained,
-               (unsigned long)up.queue_depth, up.last_error[0] ? up.last_error : "");
+               (unsigned long)up.queue_depth, (unsigned long)up.silent_sec,
+               (unsigned long)up.recovery_soft_resets, up.last_error[0] ? up.last_error : "");
+        return;
+    }
+    if (strcmp(line, "lte reset") == 0) {
+        printf("running modem soft reset (AT+CFUN=1,1)...\n");
+        esp_err_t err = lte_modem_soft_reset();
+        printf("lte reset: %s\n", esp_err_to_name(err));
         return;
     }
     if (strcmp(line, "sd status") == 0 || strcmp(line, "sd") == 0) {

@@ -73,6 +73,15 @@ target_include_directories(test_uplink_batch_v2 PRIVATE
 )
 add_test(NAME test_uplink_batch_v2 COMMAND test_uplink_batch_v2)
 
+add_executable(test_uplink_recovery_v2
+    test_uplink_recovery_v2.c
+    ${V2_MASTER}/components/uplink/uplink_recovery.c
+)
+target_include_directories(test_uplink_recovery_v2 PRIVATE
+    ${V2_MASTER}/components/uplink/include
+)
+add_test(NAME test_uplink_recovery_v2 COMMAND test_uplink_recovery_v2)
+
 add_executable(test_fleet_zb_epan
     test_fleet_zb_epan.c
     ${V2_MASTER}/components/transport_zigbee/fleet_zb_epan.c

@@ -50,9 +50,17 @@ esp_err_t lte_refresh(void);
 esp_err_t lte_selftest(char *report, size_t report_len);
 
 /**
- * @brief Soft reconnect helper (currently re-enters lte_start).
+ * @brief Soft reconnect helper: starts UART if not ready, else runs modem soft reset.
  */
 esp_err_t lte_reconnect(void);
+
+/**
+ * @brief Warm-reboot the EC200U over AT (AT+CFUN=1,1), wait for AT OK, recycle PDP,
+ *        and flag GNSS for re-enable.
+ * @note Takes the UART mutex with a 30s timeout. Returns ESP_ERR_TIMEOUT if mutex busy
+ *       or modem does not answer AT after reboot.
+ */
+esp_err_t lte_modem_soft_reset(void);
 
 typedef struct {
     bool gps_ok;

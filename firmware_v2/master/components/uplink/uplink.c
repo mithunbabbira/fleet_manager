@@ -2,6 +2,7 @@
 
 #include "board_mac_id.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -12,6 +13,7 @@
 #include "nvs_flash.h"
 #include "obd_poller.h"
 #include "ota_cloud.h"
+#include "ota_flash.h"
 #include "sdkconfig.h"
 #include "store_sd.h"
 #include "uplink_batch.h"
@@ -19,6 +21,7 @@
 #include "uplink_host.h"
 #include "uplink_obd.h"
 #include "uplink_queue.h"
+#include "uplink_recovery.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -56,7 +59,16 @@ static char s_wrap_body[16384];
 #define CONFIG_UPLINK_DEVICE_TYPE_GPS "gps"
 #endif
 
+#ifndef CONFIG_UPLINK_RECOVERY_SOFT_RESET_MIN
+#define CONFIG_UPLINK_RECOVERY_SOFT_RESET_MIN 10
+#endif
+#ifndef CONFIG_UPLINK_RECOVERY_REBOOT_MIN
+#define CONFIG_UPLINK_RECOVERY_REBOOT_MIN 20
+#endif
+
 static SemaphoreHandle_t s_mu;
+static SemaphoreHandle_t s_rec_mu;
+static uplink_recovery_state_t s_rec;
 static char s_node_id[40];
 static char s_url[256];
 static uplink_status_t s_st;
@@ -65,6 +77,7 @@ static double s_last_lat, s_last_lng;
 static uint64_t s_last_gps_send_ms;
 static TaskHandle_t s_task;
 static TaskHandle_t s_drain_task;
+static TaskHandle_t s_recovery_task;
 
 static uint64_t now_ms(void)
 {
@@ -104,9 +117,14 @@ static esp_err_t post_json_body(const char *schema_tag, const char *body, size_t
     esp_err_t err = lte_http_post(s_url, body, &hr);
     s_st.last_http_status = hr.http_status;
     if (err == ESP_OK && hr.http_status >= 200 && hr.http_status < 300) {
+        uint64_t ok_ms = now_ms();
         s_st.send_ok++;
         s_st.last_error[0] = '\0';
-        s_st.last_send_ms = now_ms();
+        s_st.last_send_ms = ok_ms;
+        if (s_rec_mu != NULL && xSemaphoreTake(s_rec_mu, pdMS_TO_TICKS(200)) == pdTRUE) {
+            uplink_recovery_note_success(&s_rec, ok_ms);
+            xSemaphoreGive(s_rec_mu);
+        }
         ESP_LOGI(TAG, "%s ok http=%d", schema_tag, hr.http_status);
         return ESP_OK;
     }
@@ -422,6 +440,59 @@ static void uplink_task(void *arg)
     }
 }
 
+#if CONFIG_UPLINK_RECOVERY_ENABLE
+/**
+ * @brief Independent silence supervisor: does not acquire s_mu so it still fires
+ *        even if uplink_task/drain_task is blocked inside a stalled HTTP call.
+ */
+static void recovery_task(void *arg)
+{
+    (void)arg;
+    const uint64_t soft_ms = (uint64_t)CONFIG_UPLINK_RECOVERY_SOFT_RESET_MIN * 60ULL * 1000ULL;
+    const uint64_t reboot_ms = (uint64_t)CONFIG_UPLINK_RECOVERY_REBOOT_MIN * 60ULL * 1000ULL;
+
+    ESP_LOGI(TAG, "auto-recovery active: modem soft-reset=%dmin fallback reboot=%dmin",
+             CONFIG_UPLINK_RECOVERY_SOFT_RESET_MIN, CONFIG_UPLINK_RECOVERY_REBOOT_MIN);
+
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(30000));
+
+        uplink_recovery_state_t snap;
+        memset(&snap, 0, sizeof(snap));
+        if (s_rec_mu == NULL || xSemaphoreTake(s_rec_mu, pdMS_TO_TICKS(500)) != pdTRUE) {
+            continue;
+        }
+        snap = s_rec;
+        xSemaphoreGive(s_rec_mu);
+
+        uint64_t t_now = now_ms();
+        bool ota_busy = ota_cloud_is_busy() || ota_flash_is_busy();
+        uplink_recovery_action_t act =
+            uplink_recovery_evaluate(&snap, t_now, soft_ms, reboot_ms, s_st.enabled, ota_busy);
+
+        if (act == UPLINK_RECOVERY_MODEM_SOFT_RESET) {
+            uint64_t silent_s = uplink_recovery_silent_ms(&snap, t_now) / 1000ULL;
+            ESP_LOGW(TAG, "no telemetry POST for %llus — running modem soft reset (AT+CFUN=1,1)",
+                     (unsigned long long)silent_s);
+            if (xSemaphoreTake(s_rec_mu, pdMS_TO_TICKS(500)) == pdTRUE) {
+                uplink_recovery_note_soft_reset(&s_rec, t_now);
+                xSemaphoreGive(s_rec_mu);
+            }
+            esp_err_t rerr = lte_modem_soft_reset();
+            ESP_LOGW(TAG, "modem soft reset finished: %s", esp_err_to_name(rerr));
+        } else if (act == UPLINK_RECOVERY_ESP_REBOOT) {
+            uint64_t silent_s = uplink_recovery_silent_ms(&snap, t_now) / 1000ULL;
+            ESP_LOGE(TAG,
+                     "no telemetry POST for %llus (soft_resets=%lu ok=%lu fail=%lu) — rebooting ESP",
+                     (unsigned long long)silent_s, (unsigned long)snap.soft_reset_count,
+                     (unsigned long)s_st.send_ok, (unsigned long)s_st.send_fail);
+            vTaskDelay(pdMS_TO_TICKS(300));
+            esp_restart();
+        }
+    }
+}
+#endif
+
 esp_err_t uplink_init(void)
 {
     if (s_mu == NULL) {
@@ -430,8 +501,15 @@ esp_err_t uplink_init(void)
             return ESP_ERR_NO_MEM;
         }
     }
+    if (s_rec_mu == NULL) {
+        s_rec_mu = xSemaphoreCreateMutex();
+        if (s_rec_mu == NULL) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
     memset(&s_st, 0, sizeof(s_st));
     s_st.enabled = true;
+    uplink_recovery_init(&s_rec, now_ms());
     snprintf(s_url, sizeof(s_url), "%s", CONFIG_UPLINK_URL);
     s_node_id[0] = '\0';
     load_nvs();
@@ -468,6 +546,14 @@ esp_err_t uplink_start(void)
             ESP_LOGW(TAG, "drain task not started");
         }
     }
+#if CONFIG_UPLINK_RECOVERY_ENABLE
+    if (s_recovery_task == NULL) {
+        if (xTaskCreate(recovery_task, "uplink_wdog", 4096, NULL, 3, &s_recovery_task) != pdPASS) {
+            s_recovery_task = NULL;
+            ESP_LOGW(TAG, "recovery task not started");
+        }
+    }
+#endif
     return ESP_OK;
 }
 
@@ -482,6 +568,11 @@ esp_err_t uplink_get_status(uplink_status_t *out)
     *out = s_st;
     snprintf(out->node_id, sizeof(out->node_id), "%s", s_node_id);
     snprintf(out->url, sizeof(out->url), "%s", s_url);
+    if (s_rec_mu != NULL && xSemaphoreTake(s_rec_mu, pdMS_TO_TICKS(200)) == pdTRUE) {
+        out->silent_sec = (uint32_t)(uplink_recovery_silent_ms(&s_rec, now_ms()) / 1000ULL);
+        out->recovery_soft_resets = s_rec.soft_reset_count;
+        xSemaphoreGive(s_rec_mu);
+    }
     if (store_sd_is_mounted()) {
         store_sd_status_t sd;
         memset(&sd, 0, sizeof(sd));
