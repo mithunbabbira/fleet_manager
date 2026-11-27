@@ -9,11 +9,11 @@ Repo root files (required for Bitbucket to build bins in CI):
 | File | Role |
 |------|------|
 | [`bitbucket-pipelines.yml`](../../../bitbucket-pipelines.yml) | Pipeline definitions (host tests → build → optional S3 deploy) |
-| [`tools/ci/build_firmware.sh`](../../../tools/ci/build_firmware.sh) | Builds `firmware_v2/master`, stamps version, packs `dist/` |
+| [`tools/ci/build_firmware.sh`](../../../tools/ci/build_firmware.sh) | Builds `firmware_v2/master`, packs `dist/` |
 
 - Default / `main`: host tests + `idf.py build` in `firmware_v2/master`
-- `dev` / `staging`: stamp `VERSION` as `<base>-dev.<N>` / `<base>-rel.<N>`, upload to S3
-- Artifact name in dist: `fleet-telematics-node-<ver>.bin` (from `fleet_v2_master.bin`)
+- App / Trafyn `latestVersion`: plain `VERSION` file (e.g. `1.0.40`) — not CI-stamped
+- Artifact filenames only: `fleet-telematics-node-<VERSION>-dev.<N>.bin` (or `-rel.<N>`) for uniqueness
 
 Bitbucket Deployments need `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, `S3_BUCKET`.
 

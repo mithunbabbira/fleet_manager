@@ -25,7 +25,7 @@ static const char *TAG = "lte";
 #define LTE_AT_INTERVAL_MS 500
 /* After this many consecutive HTTP transport fails → RF cycle (CFUN 0→1). */
 #define LTE_HTTP_FAIL_STREAK_CFUN 5
-#define LTE_CFUN_COOLDOWN_MS (15LL * 60LL * 1000LL)
+#define LTE_CFUN_COOLDOWN_MS (5LL * 60LL * 1000LL)
 
 static lte_status_t s_status;
 static bool s_uart_ready;
@@ -55,6 +55,7 @@ static SemaphoreHandle_t s_gps_mutex;
 static bool s_gps_ok;
 static double s_gps_lat, s_gps_lng;
 static int64_t s_gps_fix_ms; /* esp_timer ms when last good fix stored */
+static volatile bool s_gps_need_reenable;
 static TaskHandle_t s_gps_task;
 static void gps_task(void *arg);
 static void gps_task_start(void);
@@ -684,6 +685,11 @@ static void gps_task(void *arg)
         while (s_suspend_bg_at) {
             vTaskDelay(pdMS_TO_TICKS(500));
         }
+        if (s_gps_need_reenable) {
+            s_gps_need_reenable = false;
+            gps_enabled = false;
+            ESP_LOGI(TAG, "GNSS re-enable requested after modem reset");
+        }
         if (!gps_enabled) {
             if (gps_enable_once(resp, sizeof(resp))) {
                 gps_enabled = true;
@@ -926,7 +932,10 @@ esp_err_t lte_get_status(lte_status_t *out)
 
 esp_err_t lte_reconnect(void)
 {
-    return lte_start();
+    if (!s_uart_ready || s_uart_mutex == NULL) {
+        return lte_start();
+    }
+    return lte_modem_soft_reset();
 }
 
 /**
@@ -1084,6 +1093,9 @@ static void modem_cfun_recover_locked(char *resp, size_t resp_len)
     }
     pdp_force_recycle_locked(resp, resp_len);
     http_qhttp_stop_locked(resp, resp_len);
+#if CONFIG_LTE_GPS_ENABLE
+    s_gps_need_reenable = true;
+#endif
 }
 
 static void http_note_transport_ok(void)
@@ -1098,6 +1110,75 @@ static void http_note_transport_fail(char *resp, size_t resp_len)
         modem_cfun_recover_locked(resp, resp_len);
         s_http_transport_fails = 0;
     }
+}
+
+esp_err_t lte_modem_soft_reset(void)
+{
+    if (!s_uart_ready || s_uart_mutex == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_uart_mutex, pdMS_TO_TICKS(30000)) != pdTRUE) {
+        ESP_LOGW(TAG, "modem soft reset skipped (UART mutex busy)");
+        return ESP_ERR_TIMEOUT;
+    }
+
+    char resp[256];
+    ESP_LOGW(TAG, "modem soft reset (AT+CFUN=1,1)...");
+    http_qhttp_stop_locked(resp, sizeof(resp));
+    (void)at_transact_locked("AT+CFUN=1,1", resp, sizeof(resp), 15000);
+
+    s_status.ip_up = false;
+    s_status.link_up = false;
+    s_status.registered = false;
+    s_status.attached = false;
+    s_status.ip[0] = '\0';
+    strncpy(s_status.last_error, "modem soft reset (CFUN=1,1)",
+            sizeof(s_status.last_error) - 1);
+    s_status.last_error[sizeof(s_status.last_error) - 1] = '\0';
+
+    /* EC200U replies OK to AT+CFUN=1,1 then takes ~5-6s to actually reboot;
+     * wait 6s so AT polling doesn't catch the pre-reboot command processor. */
+    vTaskDelay(pdMS_TO_TICKS(6000));
+
+    bool at_ok = false;
+    for (int i = 0; i < 60; ++i) {
+        if (at_transact_locked("AT", resp, sizeof(resp), 1000) == ESP_OK &&
+            strstr(resp, "OK") != NULL) {
+            at_ok = true;
+            ESP_LOGI(TAG, "modem AT back after soft reset (attempt %d)", i + 1);
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+
+    s_status.uart_ok = at_ok;
+    s_http_transport_fails = 0;
+#if CONFIG_LTE_GPS_ENABLE
+    s_gps_need_reenable = true;
+#endif
+
+    if (at_ok) {
+        /* Give the modem up to ~10s to finish SIM/network registration before PDP recycle. */
+        for (int i = 0; i < 10; ++i) {
+            if (at_transact_locked("AT+CEREG?", resp, sizeof(resp), 2000) == ESP_OK) {
+                const char *p = strchr(resp, ',');
+                if (p && (atoi(p + 1) == 1 || atoi(p + 1) == 5)) {
+                    break;
+                }
+            }
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+        pdp_force_recycle_locked(resp, sizeof(resp));
+        http_qhttp_stop_locked(resp, sizeof(resp));
+    } else {
+        ESP_LOGE(TAG, "modem did not answer AT after CFUN=1,1");
+    }
+
+    xSemaphoreGive(s_uart_mutex);
+    if (at_ok) {
+        (void)lte_refresh();
+    }
+    return at_ok ? ESP_OK : ESP_ERR_TIMEOUT;
 }
 
 /**
@@ -1443,6 +1524,9 @@ esp_err_t lte_http_post_recv(const char *url, const char *body,
     esp_err_t rc = ESP_FAIL;
     char *payload = NULL;
     size_t payload_len = 0;
+    bool transport_fail_noted = false;
+    bool qhttp_read_failed = false;
+    int http_status_seen = 0;
 
     if (at_transact_locked("AT", resp, sizeof(resp), 1000) != ESP_OK ||
         strstr(resp, "OK") == NULL) {
@@ -1457,6 +1541,7 @@ esp_err_t lte_http_post_recv(const char *url, const char *body,
             snprintf(out->error, sizeof(out->error), "PDP/IP fail");
         }
         http_note_transport_fail(resp, sizeof(resp));
+        transport_fail_noted = true;
         goto done;
     }
 
@@ -1481,6 +1566,7 @@ esp_err_t lte_http_post_recv(const char *url, const char *body,
             snprintf(out->error, sizeof(out->error), "QHTTPURL fail");
         }
         http_note_transport_fail(resp, sizeof(resp));
+        transport_fail_noted = true;
         goto done;
     }
 
@@ -1495,6 +1581,7 @@ esp_err_t lte_http_post_recv(const char *url, const char *body,
             if (out) {
                 snprintf(out->error, sizeof(out->error), "URL parse fail");
             }
+            rc = ESP_ERR_INVALID_ARG;
             goto done;
         }
         size_t cap = body_len + strlen(host) + strlen(path) + 512;
@@ -1618,6 +1705,7 @@ esp_err_t lte_http_post_recv(const char *url, const char *body,
         }
         goto done;
     }
+    http_status_seen = status;
     if (out) {
         out->http_status = status;
     }
@@ -1660,6 +1748,7 @@ esp_err_t lte_http_post_recv(const char *url, const char *body,
                         *resp_len = bctx.used;
                     }
                 } else {
+                    qhttp_read_failed = true;
                     if (out && (rc == ESP_OK || out->error[0] == '\0')) {
                         snprintf(out->error, sizeof(out->error), "QHTTPREAD fail");
                     }
@@ -1680,13 +1769,11 @@ done:
     free(payload);
     if (rc == ESP_OK) {
         http_note_transport_ok();
-    } else if (out && out->error[0] &&
-               (strstr(out->error, "QHTTPURL") || strstr(out->error, "PDP") ||
-                strstr(out->error, "QHTTPPOST") || strstr(out->error, "no QHTTP"))) {
-        /* Streak already bumped on QHTTPURL/PDP; bump other transport dies here. */
-        if (!strstr(out->error, "QHTTPURL") && !strstr(out->error, "PDP")) {
-            http_note_transport_fail(resp, sizeof(resp));
-        }
+    } else if (!transport_fail_noted && rc != ESP_ERR_NO_MEM && rc != ESP_ERR_INVALID_ARG &&
+               (http_status_seen == 0 || qhttp_read_failed)) {
+        /* Any modem/AT/PDP/DNS/TLS/QHTTPREAD failure advances the recovery streak.
+         * Server-side HTTP 4xx/5xx responses (http_status_seen > 0) do not RF-cycle. */
+        http_note_transport_fail(resp, sizeof(resp));
     }
     xSemaphoreGive(s_uart_mutex);
     ESP_LOGI(TAG, "http_post_recv rc=%s status=%d len=%u", esp_err_to_name(rc),
@@ -1883,6 +1970,12 @@ esp_err_t lte_selftest(char *report, size_t len)
 
 /** @brief Stub: ESP_ERR_NOT_SUPPORTED. */
 esp_err_t lte_reconnect(void)
+{
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+/** @brief Stub: ESP_ERR_NOT_SUPPORTED. */
+esp_err_t lte_modem_soft_reset(void)
 {
     return ESP_ERR_NOT_SUPPORTED;
 }

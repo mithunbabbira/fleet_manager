@@ -17,7 +17,7 @@
 #
 # Branch triggers — only these two branches auto-run anything:
 #   - dev-main -> the development branch. Builds its own binary every push
-#     (tagged "<VERSION>-dev.<build#>") and publishes it as environment=dev.
+#     (app/OTA version = VERSION file; artifact name "<VERSION>-dev.<build#>").
 #   - main     -> the release branch. Compiled ONCE per pipeline run (tagged
 #     "<VERSION>-rel.<build#>"), published under environment=staging, then
 #     the exact same dist/ artifact — not a rebuild — is published again

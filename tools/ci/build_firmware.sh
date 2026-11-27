@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# Build firmware_v2/master once for a given label, with an incremental
-# version, then package flashable artifacts into dist/.
+# Build firmware_v2/master once for a given label, then package flashable
+# artifacts into dist/.
 #
-# The version embedded in the compiled app (esp_app_desc_t.version, and the
-# Trafyn latestVersion each artifact is published under) is:
-#   <base-version-from-VERSION-file>-<label>.<BITBUCKET_BUILD_NUMBER>
-# e.g. VERSION="1.0.33" + label=dev + build #42 -> "1.0.33-dev.42"
+# App / OTA version (esp_app_desc_t.version + Trafyn latestVersion):
+#   exactly the base string in firmware_v2/master/VERSION (e.g. "1.0.40").
+#   CI does NOT bake -<label>.<N> into the app — that caused get-latest to
+#   keep offering 1.0.40-dev.42 to devices still on plain 1.0.40.
+#
+# Artifact tag (dist/ folder + bin filenames only, for uniqueness):
+#   <base>-<label>.<BITBUCKET_BUILD_NUMBER>
+#   e.g. VERSION="1.0.40" + label=dev + build #42 -> "1.0.40-dev.42"
 #
 # BITBUCKET_BUILD_NUMBER increments on every pipeline run in this repo, so
-# a given label's builds are always increasing, even though the counter is
-# shared across all pipelines in the repo.
+# artifact names stay unique even when VERSION is unchanged.
 #
 # Called with label=dev for the independent dev build, and label=rel for
 # the staging/prod release-candidate build — staging and prod deploy the
@@ -28,13 +31,13 @@ VERSION_FILE="${APP_DIR}/VERSION"
 
 cd "$APP_DIR"
 
+# Strip any accidental prior CI stamp so PROJECT_VER stays the product base.
 BASE_VERSION="$(cut -d'-' -f1 "$VERSION_FILE" | tr -d '[:space:]')"
-FW_VERSION="${BASE_VERSION}-${ENV_NAME}.${BUILD_NUM}"
-echo "Building ${FW_VERSION} for ${ENV_NAME} in ${APP_DIR}"
+ARTIFACT_TAG="${BASE_VERSION}-${ENV_NAME}.${BUILD_NUM}"
+echo "Building app version ${BASE_VERSION} (artifact ${ARTIFACT_TAG}) for ${ENV_NAME} in ${APP_DIR}"
 
-# Overwrite the working copy only (never committed) so this exact string is
-# baked into the app image via CMakeLists.txt's PROJECT_VER.
-echo "$FW_VERSION" > "$VERSION_FILE"
+# Ensure the file CMake reads is the base version only (never committed stamp).
+echo "$BASE_VERSION" > "$VERSION_FILE"
 
 # Pulls cmake/ninja/esptool (already in the espressif/idf image) onto
 # PATH — needed because Bitbucket Pipelines runs step scripts directly,
@@ -60,16 +63,17 @@ python -m esptool --chip esp32c6 merge_bin \
   0xf000 build/ota_data_initial.bin \
   0x20000 build/fleet_v2_master.bin
 
-DIST="${ROOT}/dist/${FW_VERSION}"
+DIST="${ROOT}/dist/${ARTIFACT_TAG}"
 mkdir -p "$DIST"
-# The Trafyn publish step runs in a separate container and only inherits
-# the dist/ artifact, not this script's shell variables — so record the
-# version where it can find it without recomputing it.
-echo "$FW_VERSION" > "${ROOT}/dist/VERSION"
-cp build/fleet_v2_master.bin "$DIST/fleet-telematics-node-${FW_VERSION}.bin"
-cp build/fleet-telematics-node-merged.bin "$DIST/fleet-telematics-node-${FW_VERSION}-merged.bin"
-cp build/bootloader/bootloader.bin "$DIST/bootloader-${FW_VERSION}.bin"
-cp build/partition_table/partition-table.bin "$DIST/partition-table-${FW_VERSION}.bin"
+# Publish step runs in another container and only sees dist/:
+#   VERSION      -> Trafyn latestVersion / device fw string (base)
+#   ARTIFACT_TAG -> folder + bin name (unique per pipeline run)
+echo "$BASE_VERSION" > "${ROOT}/dist/VERSION"
+echo "$ARTIFACT_TAG" > "${ROOT}/dist/ARTIFACT_TAG"
+cp build/fleet_v2_master.bin "$DIST/fleet-telematics-node-${ARTIFACT_TAG}.bin"
+cp build/fleet-telematics-node-merged.bin "$DIST/fleet-telematics-node-${ARTIFACT_TAG}-merged.bin"
+cp build/bootloader/bootloader.bin "$DIST/bootloader-${ARTIFACT_TAG}.bin"
+cp build/partition_table/partition-table.bin "$DIST/partition-table-${ARTIFACT_TAG}.bin"
 ( cd "$DIST" && sha256sum ./*.bin > SHA256SUMS )
 
-echo "$FW_VERSION"
+echo "app=${BASE_VERSION} artifact=${ARTIFACT_TAG}"

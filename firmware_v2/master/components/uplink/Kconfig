@@ -31,4 +31,24 @@ menu "Telemetry uplink (v2)"
             new type); their envelopes omit device_type and carry host_type
             in payload — backend keys them by device_id.
 
+    config UPLINK_RECOVERY_ENABLE
+        bool "Enable silent-uplink auto-recovery (modem soft reset + ESP reboot)"
+        default y
+        help
+            Monitors time since the last successful telemetry HTTP POST.
+            Escalates to AT+CFUN=1,1 modem warm reset, then esp_restart()
+            if telemetry remains silent. Defers while OTA is in progress.
+
+    config UPLINK_RECOVERY_SOFT_RESET_MIN
+        int "Minutes of telemetry silence before modem AT+CFUN=1,1 soft reset"
+        default 10
+        range 1 120
+        depends on UPLINK_RECOVERY_ENABLE
+
+    config UPLINK_RECOVERY_REBOOT_MIN
+        int "Minutes of telemetry silence before fallback esp_restart()"
+        default 20
+        range 2 240
+        depends on UPLINK_RECOVERY_ENABLE
+
 endmenu

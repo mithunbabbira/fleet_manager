@@ -27,6 +27,8 @@ typedef struct {
     uint32_t queue_enqueued;
     uint32_t queue_drained;
     uint32_t queue_depth;
+    uint32_t silent_sec;
+    uint32_t recovery_soft_resets;
 } uplink_status_t;
 
 esp_err_t uplink_init(void);

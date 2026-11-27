@@ -93,7 +93,18 @@ class DeviceConsole:
                 time.sleep(0.05)
         return strip_ansi(buf)
 
-    def cmd(self, line: str, timeout: float = 20.0, quiet_after: float = 1.5) -> str:
+    def cmd(
+        self,
+        line: str,
+        timeout: float = 20.0,
+        quiet_after: float = 1.5,
+        until: str | None = None,
+    ) -> str:
+        """Send a CLI line and collect serial until timeout, quiet gap, or `until` regex.
+
+        LTE HTTP commands often go silent for several seconds after the first log
+        line; pass `until` (e.g. r'uplink test:') so we do not cut off early.
+        """
         if self.ser.in_waiting:
             self.ser.read(self.ser.in_waiting)
         self.ser.write((line + "\r\n").encode())
@@ -101,12 +112,19 @@ class DeviceConsole:
         buf = ""
         quiet = None
         t0 = time.time()
+        until_re = re.compile(until) if until else None
         while time.time() - t0 < timeout:
             n = self.ser.in_waiting
             if n:
                 buf += self.ser.read(n).decode("utf-8", "replace")
                 quiet = time.time()
-            elif buf and quiet and time.time() - quiet > quiet_after:
+                if until_re and until_re.search(strip_ansi(buf)):
+                    # brief drain for trailing status on same tick
+                    time.sleep(0.3)
+                    if self.ser.in_waiting:
+                        buf += self.ser.read(self.ser.in_waiting).decode("utf-8", "replace")
+                    break
+            elif buf and quiet and time.time() - quiet > quiet_after and not until_re:
                 break
             else:
                 time.sleep(0.05)
@@ -246,7 +264,11 @@ def run_validation(
             report.add("uplink_test", True, "skipped", required=False)
         else:
             print("\n=== UPLINK ONCE ===")
-            once = dev.cmd("uplink once", timeout=70.0, quiet_after=2.5)
+            once = dev.cmd(
+                "uplink once",
+                timeout=70.0,
+                until=r"uplink once:\s*\S+",
+            )
             print(once.strip() or "(empty)")
             # once may legitimately be NOT_FOUND without GPS/OBD
             once_ok = "ESP_OK" in once or "http=200" in once.lower() or "ok http=200" in once
@@ -258,10 +280,19 @@ def run_validation(
             )
 
             print("\n=== UPLINK TEST ===")
-            test = dev.cmd("uplink test", timeout=80.0, quiet_after=2.5)
+            test = dev.cmd(
+                "uplink test",
+                timeout=80.0,
+                until=r"uplink test:\s*\S+",
+            )
             print(test.strip() or "(empty)")
             test_ok = "uplink test: ESP_OK" in test or ("lab/1089 ok http=200" in test)
-            report.add("uplink_test", test_ok, "HTTP 200" if test_ok else "fail")
+            if test_ok:
+                detail = "HTTP 200"
+            else:
+                m_fail = re.search(r"uplink test:\s*(\S+)", test)
+                detail = m_fail.group(1) if m_fail else "no result line (timeout?)"
+            report.add("uplink_test", test_ok, detail)
 
         print("\n=== STATUS FINAL ===")
         final = dev.cmd("status", timeout=15.0)
