@@ -41,13 +41,13 @@ menu "Telemetry uplink (v2)"
 
     config UPLINK_RECOVERY_SOFT_RESET_MIN
         int "Minutes of telemetry silence before modem AT+CFUN=1,1 soft reset"
-        default 10
+        default 15
         range 1 120
         depends on UPLINK_RECOVERY_ENABLE
 
     config UPLINK_RECOVERY_REBOOT_MIN
         int "Minutes of telemetry silence before fallback esp_restart()"
-        default 20
+        default 30
         range 2 240
         depends on UPLINK_RECOVERY_ENABLE
 

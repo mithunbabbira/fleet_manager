@@ -31,6 +31,21 @@ lte_recovery_gate_result_t lte_recovery_gate_evaluate(const lte_recovery_gate_t 
     return LTE_RECOVERY_GATE_DENY;
 }
 
+static lte_recovery_gate_t s_shared_gate;
+static bool s_shared_inited;
+
+void lte_recovery_gate_shared_init(uint64_t soft_reset_cooldown_ms)
+{
+    if (s_shared_inited) return;
+    lte_recovery_gate_init(&s_shared_gate, soft_reset_cooldown_ms);
+    s_shared_inited = true;
+}
+
+lte_recovery_gate_t *lte_recovery_gate_shared(void)
+{
+    return &s_shared_gate;
+}
+
 void lte_recovery_gate_note_soft_reset(lte_recovery_gate_t *g, uint64_t now_ms)
 {
     if (g == NULL) return;

@@ -27,4 +27,8 @@ lte_recovery_gate_result_t lte_recovery_gate_evaluate(const lte_recovery_gate_t 
                                                       bool ota_busy);
 void lte_recovery_gate_note_soft_reset(lte_recovery_gate_t *g, uint64_t now_ms);
 
+/** Process-wide gate shared by uplink and GNSS recovery. Idempotent: first call wins. */
+void lte_recovery_gate_shared_init(uint64_t soft_reset_cooldown_ms);
+lte_recovery_gate_t *lte_recovery_gate_shared(void);
+
 #endif

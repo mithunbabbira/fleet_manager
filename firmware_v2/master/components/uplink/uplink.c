@@ -22,6 +22,7 @@
 #include "uplink_obd.h"
 #include "uplink_queue.h"
 #include "uplink_recovery.h"
+#include "lte_recovery_gate.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -60,10 +61,10 @@ static char s_wrap_body[16384];
 #endif
 
 #ifndef CONFIG_UPLINK_RECOVERY_SOFT_RESET_MIN
-#define CONFIG_UPLINK_RECOVERY_SOFT_RESET_MIN 10
+#define CONFIG_UPLINK_RECOVERY_SOFT_RESET_MIN 15
 #endif
 #ifndef CONFIG_UPLINK_RECOVERY_REBOOT_MIN
-#define CONFIG_UPLINK_RECOVERY_REBOOT_MIN 20
+#define CONFIG_UPLINK_RECOVERY_REBOOT_MIN 30
 #endif
 
 static SemaphoreHandle_t s_mu;
@@ -470,7 +471,15 @@ static void recovery_task(void *arg)
         uplink_recovery_action_t act =
             uplink_recovery_evaluate(&snap, t_now, soft_ms, reboot_ms, s_st.enabled, ota_busy);
 
+        lte_recovery_gate_t *gate = lte_recovery_gate_shared();
+
         if (act == UPLINK_RECOVERY_MODEM_SOFT_RESET) {
+            if (lte_recovery_gate_evaluate(gate, LTE_RECOVERY_REQ_SOFT_RESET, t_now, ota_busy) !=
+                LTE_RECOVERY_GATE_ALLOW) {
+                /* Do not note on uplink state so evaluate keeps requesting soft reset. */
+                ESP_LOGW(TAG, "uplink soft reset denied by recovery gate");
+                continue;
+            }
             uint64_t silent_s = uplink_recovery_silent_ms(&snap, t_now) / 1000ULL;
             ESP_LOGW(TAG, "no telemetry POST for %llus — running modem soft reset (AT+CFUN=1,1)",
                      (unsigned long long)silent_s);
@@ -478,9 +487,15 @@ static void recovery_task(void *arg)
                 uplink_recovery_note_soft_reset(&s_rec, t_now);
                 xSemaphoreGive(s_rec_mu);
             }
+            lte_recovery_gate_note_soft_reset(gate, t_now);
             esp_err_t rerr = lte_modem_soft_reset();
             ESP_LOGW(TAG, "modem soft reset finished: %s", esp_err_to_name(rerr));
         } else if (act == UPLINK_RECOVERY_ESP_REBOOT) {
+            if (lte_recovery_gate_evaluate(gate, LTE_RECOVERY_REQ_ESP_REBOOT, t_now, ota_busy) !=
+                LTE_RECOVERY_GATE_ALLOW) {
+                ESP_LOGW(TAG, "uplink ESP reboot denied by recovery gate");
+                continue;
+            }
             uint64_t silent_s = uplink_recovery_silent_ms(&snap, t_now) / 1000ULL;
             ESP_LOGE(TAG,
                      "no telemetry POST for %llus (soft_resets=%lu ok=%lu fail=%lu) — rebooting ESP",
@@ -510,6 +525,7 @@ esp_err_t uplink_init(void)
     memset(&s_st, 0, sizeof(s_st));
     s_st.enabled = true;
     uplink_recovery_init(&s_rec, now_ms());
+    lte_recovery_gate_shared_init(30ULL * 60ULL * 1000ULL);
     snprintf(s_url, sizeof(s_url), "%s", CONFIG_UPLINK_URL);
     s_node_id[0] = '\0';
     load_nvs();

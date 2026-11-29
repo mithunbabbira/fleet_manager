@@ -44,6 +44,21 @@ int main(void)
                     LTE_RECOVERY_GATE_ALLOW,
                 "reboot not gated by soft cooldown");
 
+    /* Shared gate: idempotent init keeps state and first cooldown. */
+    lte_recovery_gate_shared_init(MIN_MS(30));
+    lte_recovery_gate_t *sg = lte_recovery_gate_shared();
+    expect_true(sg != NULL, "shared gate non-null");
+    expect_true(sg->soft_reset_cooldown_ms == MIN_MS(30), "shared cooldown set");
+    lte_recovery_gate_note_soft_reset(sg, 5000);
+    lte_recovery_gate_shared_init(MIN_MS(5));
+    expect_true(lte_recovery_gate_shared() == sg, "shared pointer stable");
+    expect_true(sg->has_last_soft_reset && sg->last_soft_reset_ms == 5000,
+                "second shared_init does not reset state");
+    expect_true(sg->soft_reset_cooldown_ms == MIN_MS(30), "second shared_init keeps cooldown");
+    expect_true(lte_recovery_gate_evaluate(sg, LTE_RECOVERY_REQ_SOFT_RESET, 5000 + MIN_MS(1),
+                                           false) == LTE_RECOVERY_GATE_DENY,
+                "shared gate cooldown denies soft");
+
     if (fails) { printf("%d failures\n", fails); return 1; }
     printf("ok\n");
     return 0;
