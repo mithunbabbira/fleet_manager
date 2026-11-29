@@ -525,7 +525,12 @@ esp_err_t uplink_init(void)
     memset(&s_st, 0, sizeof(s_st));
     s_st.enabled = true;
     uplink_recovery_init(&s_rec, now_ms());
+#ifdef CONFIG_LTE_RECOVERY_SOFT_RESET_COOLDOWN_MIN
+    lte_recovery_gate_shared_init((uint64_t)CONFIG_LTE_RECOVERY_SOFT_RESET_COOLDOWN_MIN * 60ULL *
+                                  1000ULL);
+#else
     lte_recovery_gate_shared_init(30ULL * 60ULL * 1000ULL);
+#endif
     snprintf(s_url, sizeof(s_url), "%s", CONFIG_UPLINK_URL);
     s_node_id[0] = '\0';
     load_nvs();

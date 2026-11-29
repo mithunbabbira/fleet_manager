@@ -1,5 +1,8 @@
 #include "lte.h"
 #include "lte_time.h"
+#include "lte_recovery_gate.h"
+#include "gnss_recovery.h"
+#include "esp_system.h"
 
 #include "driver/uart.h"
 #include "esp_log.h"
@@ -628,6 +631,9 @@ static bool gps_enable_once(char *resp, size_t resp_len)
 
 static void gps_task_start(void)
 {
+    /* Idempotent: first caller (uplink or LTE) wins; both use the same default. */
+    lte_recovery_gate_shared_init((uint64_t)CONFIG_LTE_RECOVERY_SOFT_RESET_COOLDOWN_MIN * 60ULL *
+                                  1000ULL);
     if (s_gps_mutex == NULL) {
         s_gps_mutex = xSemaphoreCreateMutex();
     }
@@ -681,6 +687,12 @@ static void gps_task(void *arg)
                  LTE_GPS_ENABLE_ATTEMPTS);
     }
 
+    gnss_recovery_state_t gr;
+    gnss_recovery_init(&gr);
+    const uint64_t sess_ms = (uint64_t)CONFIG_LTE_GPS_NOFIX_SESSION_MIN * 60ULL * 1000ULL;
+    const uint64_t soft_ms = (uint64_t)CONFIG_LTE_GPS_NOFIX_SOFT_RESET_MIN * 60ULL * 1000ULL;
+    const uint64_t reboot_ms = (uint64_t)CONFIG_LTE_GPS_NOFIX_REBOOT_MIN * 60ULL * 1000ULL;
+
     for (;;) {
         while (s_suspend_bg_at) {
             vTaskDelay(pdMS_TO_TICKS(500));
@@ -696,9 +708,11 @@ static void gps_task(void *arg)
                 ESP_LOGI(TAG, "AT+QGPS=1 accepted (retry): %s", resp[0] ? resp : "OK");
             }
         }
+        bool got_fix = false;
         if (at_transact("AT+QGPSLOC=2", resp, sizeof(resp), 3000) == ESP_OK) {
             double lat = 0.0, lng = 0.0;
             if (parse_qgpsloc(resp, &lat, &lng)) {
+                got_fix = true;
                 gps_enabled = true;
                 if (xSemaphoreTake(s_gps_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
                     s_gps_ok = true;
@@ -707,9 +721,45 @@ static void gps_task(void *arg)
                     s_gps_fix_ms = esp_timer_get_time() / 1000;
                     xSemaphoreGive(s_gps_mutex);
                 }
-            } else if (strstr(resp, "505") != NULL || strstr(resp, "516") != NULL) {
-                ESP_LOGW(TAG, "GNSS inactive/busy (%s); re-enabling", resp);
+            } else if (strstr(resp, "505") != NULL) {
+                ESP_LOGW(TAG, "GNSS session inactive (%s); re-enabling", resp);
                 gps_enabled = gps_enable_once(resp, sizeof(resp));
+            }
+            /* CME 516 (no fix yet): wait for the next poll. */
+        }
+
+        const uint64_t now = (uint64_t)(esp_timer_get_time() / 1000);
+        if (got_fix) {
+            gnss_recovery_note_fix(&gr);
+        } else {
+            gnss_recovery_note_nofix(&gr, now);
+            const gnss_recovery_action_t gact =
+                gnss_recovery_evaluate(&gr, now, sess_ms, soft_ms, reboot_ms);
+            const bool ota_busy = s_suspend_bg_at; /* UART owned by OTA */
+            lte_recovery_gate_t *gate = lte_recovery_gate_shared();
+            if (gact == GNSS_RECOVERY_SESSION_RESTART) {
+                ESP_LOGW(TAG, "GNSS no fix for %d min — session restart",
+                         CONFIG_LTE_GPS_NOFIX_SESSION_MIN);
+                gps_enabled = gps_enable_once(resp, sizeof(resp));
+                gnss_recovery_note_session_restart(&gr);
+            } else if (gact == GNSS_RECOVERY_SOFT_RESET) {
+                if (lte_recovery_gate_evaluate(gate, LTE_RECOVERY_REQ_SOFT_RESET, now,
+                                               ota_busy) == LTE_RECOVERY_GATE_ALLOW) {
+                    ESP_LOGW(TAG, "GNSS no fix for %d min — modem soft reset",
+                             CONFIG_LTE_GPS_NOFIX_SOFT_RESET_MIN);
+                    lte_recovery_gate_note_soft_reset(gate, now);
+                    gnss_recovery_note_soft_reset(&gr, now);
+                    gps_enabled = false;
+                    (void)lte_modem_soft_reset();
+                }
+            } else if (gact == GNSS_RECOVERY_ESP_REBOOT) {
+                if (lte_recovery_gate_evaluate(gate, LTE_RECOVERY_REQ_ESP_REBOOT, now,
+                                               ota_busy) == LTE_RECOVERY_GATE_ALLOW) {
+                    ESP_LOGE(TAG, "GNSS no fix for %d min — rebooting ESP",
+                             CONFIG_LTE_GPS_NOFIX_REBOOT_MIN);
+                    vTaskDelay(pdMS_TO_TICKS(300));
+                    esp_restart();
+                }
             }
         }
         /* Self-throttled; keeps the wall clock alive indoors with no fix. */

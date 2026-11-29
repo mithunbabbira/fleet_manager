@@ -50,4 +50,28 @@ menu "LTE modem (EC200U)"
         range 30 600
         depends on LTE_GPS_ENABLE
 
+    config LTE_GPS_NOFIX_SESSION_MIN
+        int "Minutes of GNSS no-fix before QGPSEND+QGPS=1"
+        default 15
+        range 5 120
+        depends on LTE_GPS_ENABLE
+
+    config LTE_GPS_NOFIX_SOFT_RESET_MIN
+        int "Minutes of GNSS no-fix before modem soft reset"
+        default 30
+        range 6 180
+        depends on LTE_GPS_ENABLE
+
+    config LTE_GPS_NOFIX_REBOOT_MIN
+        int "Minutes of GNSS no-fix before ESP reboot"
+        default 45
+        range 10 240
+        depends on LTE_GPS_ENABLE
+
+    config LTE_RECOVERY_SOFT_RESET_COOLDOWN_MIN
+        int "Shared cooldown between modem soft resets (minutes)"
+        default 30
+        range 5 120
+        depends on LTE_ENABLE
+
 endmenu
