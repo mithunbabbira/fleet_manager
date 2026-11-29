@@ -1,11 +1,7 @@
 /* Version-matching logic for the Trafyn OTA check (ota_parse_check_json).
  *
- * This is a regression suite for a real bug: ota_cloud.c used to compare a
- * *stripped* running version (e.g. "1.0.33-dev.20" -> "1.0.33") against
- * Trafyn's *raw* latestVersion ("1.0.33-dev.20"), so a device already
- * running the exact published build still saw itself as "out of date" on
- * every check that reached this function. ota_strip_version() has been
- * removed; both sides must now be compared as full, unmodified strings.
+ * UPDATE only when latest is strictly newer than current (X.Y.Z, then
+ * optional -channel.N). Equal or older → NO_UPDATE (blocks downgrades).
  */
 #include <assert.h>
 #include <stdio.h>
@@ -73,6 +69,29 @@ int main(void)
             "\"size\":1}}";
         assert(check(json, "1.0.33-rel.42").kind == OTA_CHECK_NO_UPDATE);
         assert(check(json, "1.0.33-rel.41").kind == OTA_CHECK_UPDATE);
+    }
+
+    /* --- Downgrade must NOT apply: cloud 1.0.41 while device runs 1.0.42 --- */
+    {
+        const char *json =
+            "{\"success\":true,\"data\":{\"latestVersion\":\"1.0.41\","
+            "\"presignedUrl\":\"https://s3.example/fw.bin\",\"updateAvailable\":true,"
+            "\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\","
+            "\"size\":875072}}";
+        ota_check_result_t r = check(json, "1.0.42");
+        assert(r.kind == OTA_CHECK_NO_UPDATE);
+        assert(r.update_available);
+        assert(strcmp(r.latest_version, "1.0.41") == 0);
+    }
+
+    /* --- Numeric upgrade still applies --- */
+    {
+        const char *json =
+            "{\"success\":true,\"data\":{\"latestVersion\":\"1.0.42\","
+            "\"presignedUrl\":\"https://s3.example/fw.bin\",\"updateAvailable\":true,"
+            "\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\","
+            "\"size\":1}}";
+        assert(check(json, "1.0.41").kind == OTA_CHECK_UPDATE);
     }
 
     /* --- updateAvailable:false must be NO_UPDATE even if the version

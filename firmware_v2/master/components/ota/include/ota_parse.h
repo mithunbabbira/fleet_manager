@@ -22,10 +22,10 @@ typedef struct {
 /**
  * @brief Parse Trafyn check JSON → UPDATE / NO_UPDATE / FAIL.
  * @param current_version Full, unmodified running app version; must be
- *        non-NULL (else UB on strcmp). Compared as-is against the response's
- *        raw latestVersion — any difference at all counts as a mismatch, so
- *        a rebuild with a different build-number suffix is always an update.
- * @note UPDATE needs updateAvailable, version≠current, URL, 64-hex sha256, size>0.
+ *        non-NULL (else UB on strcmp). Compared numerically against
+ *        latestVersion (X.Y.Z, then optional -channel.N). Only a strictly
+ *        newer latest becomes UPDATE — equal or older → NO_UPDATE.
+ * @note UPDATE needs updateAvailable, latest > current, URL, 64-hex sha256, size>0.
  */
 int ota_parse_check_json(const char *json, const char *current_version,
                             ota_check_result_t *out);

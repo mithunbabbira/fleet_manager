@@ -391,10 +391,8 @@ esp_err_t ota_cloud_run(void)
      * OTA algorithm (LTE / Trafyn path):
      *
      * 1) Read running app version as-is; POST firmware-check JSON to check URL.
-     *    (No stripping: comparisons below use the full version string, so a
-     *    rebuild with only a different build-number suffix still counts as
-     *    a real mismatch/update — see components/ota/ota_parse.c.)
-     * 2) Parse Trafyn envelope via ota_parse_check_json.
+     * 2) Parse Trafyn envelope via ota_parse_check_json (latest must be
+     *    strictly newer than current — blocks cloud downgrades).
      * 3) FAIL / NO_UPDATE → set phase and return.
      * 4) UPDATE: skip if !force and latestVersion == ota_applied; else
      *    ota_flash_begin → stream presigned URL → save_applied → reboot.
