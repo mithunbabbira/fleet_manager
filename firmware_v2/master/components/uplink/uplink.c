@@ -441,6 +441,12 @@ static void uplink_task(void *arg)
     }
 }
 
+/** OTA-busy hook for the shared recovery gate (lte cannot depend on ota). */
+static bool uplink_ota_busy_for_gate(void)
+{
+    return ota_cloud_is_busy() || ota_flash_is_busy();
+}
+
 #if CONFIG_UPLINK_RECOVERY_ENABLE
 /**
  * @brief Independent silence supervisor: does not acquire s_mu so it still fires
@@ -471,11 +477,9 @@ static void recovery_task(void *arg)
         uplink_recovery_action_t act =
             uplink_recovery_evaluate(&snap, t_now, soft_ms, reboot_ms, s_st.enabled, ota_busy);
 
-        lte_recovery_gate_t *gate = lte_recovery_gate_shared();
-
         if (act == UPLINK_RECOVERY_MODEM_SOFT_RESET) {
-            if (lte_recovery_gate_evaluate(gate, LTE_RECOVERY_REQ_SOFT_RESET, t_now, ota_busy) !=
-                LTE_RECOVERY_GATE_ALLOW) {
+            /* Locked evaluate+note; also starts the shared cooldown on allow. */
+            if (!lte_recovery_gate_shared_try_soft_reset(t_now, ota_busy)) {
                 /* Do not note on uplink state so evaluate keeps requesting soft reset. */
                 ESP_LOGW(TAG, "uplink soft reset denied by recovery gate");
                 continue;
@@ -487,12 +491,10 @@ static void recovery_task(void *arg)
                 uplink_recovery_note_soft_reset(&s_rec, t_now);
                 xSemaphoreGive(s_rec_mu);
             }
-            lte_recovery_gate_note_soft_reset(gate, t_now);
             esp_err_t rerr = lte_modem_soft_reset();
             ESP_LOGW(TAG, "modem soft reset finished: %s", esp_err_to_name(rerr));
         } else if (act == UPLINK_RECOVERY_ESP_REBOOT) {
-            if (lte_recovery_gate_evaluate(gate, LTE_RECOVERY_REQ_ESP_REBOOT, t_now, ota_busy) !=
-                LTE_RECOVERY_GATE_ALLOW) {
+            if (!lte_recovery_gate_shared_allow_reboot(t_now, ota_busy)) {
                 ESP_LOGW(TAG, "uplink ESP reboot denied by recovery gate");
                 continue;
             }
@@ -531,6 +533,7 @@ esp_err_t uplink_init(void)
 #else
     lte_recovery_gate_shared_init(30ULL * 60ULL * 1000ULL);
 #endif
+    lte_recovery_gate_set_ota_busy_cb(uplink_ota_busy_for_gate);
     snprintf(s_url, sizeof(s_url), "%s", CONFIG_UPLINK_URL);
     s_node_id[0] = '\0';
     load_nvs();

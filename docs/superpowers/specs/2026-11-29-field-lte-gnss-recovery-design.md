@@ -77,7 +77,9 @@ Trigger: continuous period with no successful `QGPSLOC` parse (no fix).
 | CME **516** | Wait — do **not** restart every poll |
 | No fix ≥ **15 min** | Session restart once (`QGPSEND` + `QGPS=1`) |
 | No fix ≥ **30 min** | Request soft reset via shared gate (once per outage) |
-| No fix ≥ **45 min** | Request ESP reboot via shared gate |
+| No fix ≥ **45 min** (measured from the soft reset) | Request ESP reboot via shared gate |
+
+**Timeline note.** A successful soft reset restarts the no-fix clock (`nofix_since_ms` is reset to the soft-reset time) and re-arms the session restart. The 45 min reboot threshold therefore counts **45 min of continued no-fix *after* the soft reset** (including the post-reset acquire window), not 45 min from the first no-fix. Worst-case ladder from outage start: ~15 min session restart → ~30 min soft reset → ~75 min ESP reboot (30 + 45). Fix at any point clears all GNSS flags.
 
 Successful fix clears GNSS outage flags.
 

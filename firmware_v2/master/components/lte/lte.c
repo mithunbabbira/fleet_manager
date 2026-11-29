@@ -735,26 +735,23 @@ static void gps_task(void *arg)
             gnss_recovery_note_nofix(&gr, now);
             const gnss_recovery_action_t gact =
                 gnss_recovery_evaluate(&gr, now, sess_ms, soft_ms, reboot_ms);
-            const bool ota_busy = s_suspend_bg_at; /* UART owned by OTA */
-            lte_recovery_gate_t *gate = lte_recovery_gate_shared();
+            /* UART owned by OTA, or OTA cloud/flash active (hook registered by uplink). */
+            const bool ota_busy = s_suspend_bg_at || lte_recovery_gate_external_ota_busy();
             if (gact == GNSS_RECOVERY_SESSION_RESTART) {
                 ESP_LOGW(TAG, "GNSS no fix for %d min — session restart",
                          CONFIG_LTE_GPS_NOFIX_SESSION_MIN);
                 gps_enabled = gps_enable_once(resp, sizeof(resp));
                 gnss_recovery_note_session_restart(&gr);
             } else if (gact == GNSS_RECOVERY_SOFT_RESET) {
-                if (lte_recovery_gate_evaluate(gate, LTE_RECOVERY_REQ_SOFT_RESET, now,
-                                               ota_busy) == LTE_RECOVERY_GATE_ALLOW) {
+                if (lte_recovery_gate_shared_try_soft_reset(now, ota_busy)) {
                     ESP_LOGW(TAG, "GNSS no fix for %d min — modem soft reset",
                              CONFIG_LTE_GPS_NOFIX_SOFT_RESET_MIN);
-                    lte_recovery_gate_note_soft_reset(gate, now);
                     gnss_recovery_note_soft_reset(&gr, now);
                     gps_enabled = false;
                     (void)lte_modem_soft_reset();
                 }
             } else if (gact == GNSS_RECOVERY_ESP_REBOOT) {
-                if (lte_recovery_gate_evaluate(gate, LTE_RECOVERY_REQ_ESP_REBOOT, now,
-                                               ota_busy) == LTE_RECOVERY_GATE_ALLOW) {
+                if (lte_recovery_gate_shared_allow_reboot(now, ota_busy)) {
                     ESP_LOGE(TAG, "GNSS no fix for %d min — rebooting ESP",
                              CONFIG_LTE_GPS_NOFIX_REBOOT_MIN);
                     vTaskDelay(pdMS_TO_TICKS(300));
