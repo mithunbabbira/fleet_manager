@@ -7,6 +7,7 @@ void lte_recovery_gate_init(lte_recovery_gate_t *g, uint64_t soft_reset_cooldown
     if (g == NULL) return;
     g->last_soft_reset_ms = 0;
     g->soft_reset_cooldown_ms = soft_reset_cooldown_ms;
+    g->has_last_soft_reset = false;
 }
 
 lte_recovery_gate_result_t lte_recovery_gate_evaluate(const lte_recovery_gate_t *g,
@@ -18,7 +19,7 @@ lte_recovery_gate_result_t lte_recovery_gate_evaluate(const lte_recovery_gate_t 
         return LTE_RECOVERY_GATE_DENY;
     }
     if (req == LTE_RECOVERY_REQ_SOFT_RESET) {
-        if (g->last_soft_reset_ms != 0 && now_ms >= g->last_soft_reset_ms &&
+        if (g->has_last_soft_reset && now_ms >= g->last_soft_reset_ms &&
             (now_ms - g->last_soft_reset_ms) < g->soft_reset_cooldown_ms) {
             return LTE_RECOVERY_GATE_DENY;
         }
@@ -34,4 +35,5 @@ void lte_recovery_gate_note_soft_reset(lte_recovery_gate_t *g, uint64_t now_ms)
 {
     if (g == NULL) return;
     g->last_soft_reset_ms = now_ms;
+    g->has_last_soft_reset = true;
 }

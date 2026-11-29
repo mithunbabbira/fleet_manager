@@ -17,6 +17,7 @@ typedef enum {
 typedef struct {
     uint64_t last_soft_reset_ms;
     uint64_t soft_reset_cooldown_ms;
+    bool has_last_soft_reset;
 } lte_recovery_gate_t;
 
 void lte_recovery_gate_init(lte_recovery_gate_t *g, uint64_t soft_reset_cooldown_ms);

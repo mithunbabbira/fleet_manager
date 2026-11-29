@@ -26,6 +26,12 @@ int main(void)
                     LTE_RECOVERY_GATE_DENY,
                 "ota denies reboot");
 
+    lte_recovery_gate_note_soft_reset(&g, 0);
+    expect_true(lte_recovery_gate_evaluate(&g, LTE_RECOVERY_REQ_SOFT_RESET, MIN_MS(1), false) ==
+                    LTE_RECOVERY_GATE_DENY,
+                "cooldown denies soft when reset was noted at timestamp zero");
+
+    lte_recovery_gate_init(&g, MIN_MS(30));
     lte_recovery_gate_note_soft_reset(&g, 1000);
     expect_true(lte_recovery_gate_evaluate(&g, LTE_RECOVERY_REQ_SOFT_RESET, 1000 + MIN_MS(29), false) ==
                     LTE_RECOVERY_GATE_DENY,
