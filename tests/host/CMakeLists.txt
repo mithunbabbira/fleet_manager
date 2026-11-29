@@ -82,6 +82,15 @@ target_include_directories(test_uplink_recovery_v2 PRIVATE
 )
 add_test(NAME test_uplink_recovery_v2 COMMAND test_uplink_recovery_v2)
 
+add_executable(test_lte_recovery_gate_v2
+    test_lte_recovery_gate_v2.c
+    ${V2_MASTER}/components/lte/lte_recovery_gate.c
+)
+target_include_directories(test_lte_recovery_gate_v2 PRIVATE
+    ${V2_MASTER}/components/lte/include
+)
+add_test(NAME test_lte_recovery_gate_v2 COMMAND test_lte_recovery_gate_v2)
+
 add_executable(test_fleet_zb_epan
     test_fleet_zb_epan.c
     ${V2_MASTER}/components/transport_zigbee/fleet_zb_epan.c
